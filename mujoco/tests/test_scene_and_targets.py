@@ -799,7 +799,10 @@ def test_scene_compiles_all_actuator_modes(tmp_path, actuator_mode) -> None:
             -scene.model.actuator_gainprm[actuator_id, 0],
         )
     else:
-        assert scene.model.actuator_biastype[actuator_id] == mujoco.mjtBias.mjBIAS_NONE
+        assert (
+            scene.model.actuator_biastype[actuator_id]
+            == mujoco.mjtBias.mjBIAS_NONE.value
+        )
     expected = 0.15 if actuator_mode == "position" else 0.0
     assert np.allclose(scene.data.ctrl[actuator_id], expected)
 

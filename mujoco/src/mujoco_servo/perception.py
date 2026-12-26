@@ -78,7 +78,7 @@ class PerceptionBackend(Protocol):
     def detect(
         self,
         observation: CameraObservation | None,
-        truth_position: np.ndarray,
+        truth_position: np.ndarray | None,
         target: TargetSpec,
         prompt: str,
     ) -> Detection: ...
@@ -342,10 +342,12 @@ class OraclePerception:
     def detect(
         self,
         observation: CameraObservation | None,
-        truth_position: np.ndarray,
+        truth_position: np.ndarray | None,
         target: TargetSpec,
         prompt: str,
     ) -> Detection:
+        if truth_position is None:
+            raise ValueError("oracle perception requires target truth")
         position = np.asarray(truth_position, dtype=float).reshape(3).copy()
         return Detection(
             success=True,
@@ -361,10 +363,19 @@ class OraclePerception:
         )
 
 
+class SampledOraclePerception(OraclePerception):
+    """Exact centre at camera cadence, subject to the same delivery queue as RGB-D."""
+
+    name = "sampled-oracle"
+
+
 class ColorSegmentationPerception:
     name = "color"
 
     def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
         self._last_bbox: np.ndarray | None = None
         self._last_area: float | None = None
         self._last_depth_median: float | None = None
@@ -379,7 +390,7 @@ class ColorSegmentationPerception:
     def detect(
         self,
         observation: CameraObservation | None,
-        truth_position: np.ndarray,
+        truth_position: np.ndarray | None,
         target: TargetSpec,
         prompt: str,
     ) -> Detection:
@@ -743,6 +754,14 @@ class SemanticPerception:
         self._text_threshold = float(
             os.getenv("MUJOCO_SERVO_GDINO_TEXT_THRESHOLD", "0.25")
         )
+        self._redetect_interval = int(os.getenv("MUJOCO_SERVO_REDETECT_INTERVAL", "45"))
+        self._max_track_failures = int(
+            os.getenv("MUJOCO_SERVO_MAX_TRACK_FAILURES", "3")
+        )
+        self.reset()
+
+    def reset(self) -> None:
+        """Discard episode tracking state while retaining the loaded networks."""
         self._initialized = False
         self._last_bbox: np.ndarray | None = None
         self._last_mask: np.ndarray | None = None
@@ -751,16 +770,12 @@ class SemanticPerception:
         self._last_depth_median: float | None = None
         self._frames_since_redetect = 0
         self._track_failures = 0
-        self._redetect_interval = int(os.getenv("MUJOCO_SERVO_REDETECT_INTERVAL", "45"))
-        self._max_track_failures = int(
-            os.getenv("MUJOCO_SERVO_MAX_TRACK_FAILURES", "3")
-        )
         self._last_sam_inference_s = 0.0
 
     def detect(
         self,
         observation: CameraObservation | None,
-        truth_position: np.ndarray,
+        truth_position: np.ndarray | None,
         target: TargetSpec,
         prompt: str,
     ) -> Detection:
@@ -1256,6 +1271,8 @@ def build_perception(name: str) -> PerceptionBackend:
     normalized = name.strip().lower()
     if normalized in {"oracle", "sim", "simulation"}:
         return OraclePerception()
+    if normalized == "sampled-oracle":
+        return SampledOraclePerception()
     if normalized in {"color", "segmentation", "mask"}:
         return ColorSegmentationPerception()
     if normalized in {"semantic", "grounding-dino", "grounded-sam"}:

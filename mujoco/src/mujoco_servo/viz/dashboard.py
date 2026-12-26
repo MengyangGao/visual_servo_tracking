@@ -33,7 +33,7 @@ class DashboardRenderer:
     def render(
         self, camera_bgr: np.ndarray, telemetry: DashboardTelemetry
     ) -> np.ndarray:
-        canvas = np.full((self.height, self.width, 3), (25, 29, 38), dtype=np.uint8)
+        canvas = np.full((self.height, self.width, 3), (36, 28, 18), dtype=np.uint8)
         panel_width = int(self.width * 0.30)
         view_width = self.width - panel_width
         frame = np.asarray(camera_bgr, dtype=np.uint8)
@@ -45,15 +45,17 @@ class DashboardRenderer:
         x = (view_width - resized.shape[1]) // 2
         canvas[y : y + resized.shape[0], x : x + resized.shape[1]] = resized
         cv2.rectangle(
-            canvas, (view_width, 0), (self.width - 1, self.height - 1), (36, 43, 56), -1
+            canvas, (view_width, 0), (self.width - 1, self.height - 1), (52, 39, 24), -1
         )
+        factor = min(self.width / 960, self.height / 540)
+        pad = round(22 * factor)
         cv2.putText(
             canvas,
             "MUJOCO VISUAL SERVO",
-            (view_width + 22, 42),
+            (view_width + pad, round(42 * factor)),
             cv2.FONT_HERSHEY_DUPLEX,
-            0.60,
-            (118, 220, 255),
+            0.60 * factor,
+            (178, 229, 76),
             1,
             cv2.LINE_AA,
         )
@@ -65,42 +67,39 @@ class DashboardRenderer:
             ("TRACKING", telemetry.tracking_state),
             ("TASK", telemetry.policy_phase or telemetry.manipulation_state),
             ("TIME", f"{telemetry.sim_time_s:6.2f} s"),
-            ("POSITION", f"{1000.0 * telemetry.position_error_m:6.1f} mm"),
-            ("IMAGE", f"{telemetry.image_error_px:6.1f} px"),
+            ("EE TO COMMAND", f"{1000.0 * telemetry.position_error_m:6.1f} mm"),
+            (
+                "IMAGE ERROR",
+                "n/a"
+                if telemetry.servo_mode.lower() == "pbvs"
+                else f"{telemetry.image_error_px:.1f} px",
+            ),
             ("GRIP FORCE", f"{telemetry.contact_force_n:6.2f} N"),
         )
-        baseline = 88
         for index, (label, value) in enumerate(rows):
-            yy = baseline + index * 41
+            yy = round((83 + index * 44) * factor)
+            text_width = cv2.getTextSize(value, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 1)[0][0]
+            value_scale = min(
+                0.54 * factor, (panel_width - 2 * pad) / max(1, text_width)
+            )
             cv2.putText(
                 canvas,
                 label,
-                (view_width + 22, yy),
+                (view_width + pad, yy),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.40,
-                (150, 164, 185),
+                0.40 * factor,
+                (198, 185, 163),
                 1,
                 cv2.LINE_AA,
             )
             cv2.putText(
                 canvas,
                 value,
-                (view_width + 22, yy + 20),
+                (view_width + pad, yy + round(20 * factor)),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.54,
+                value_scale,
                 (240, 244, 250),
                 1,
                 cv2.LINE_AA,
             )
-        error_ratio = float(np.clip(telemetry.position_error_m / 0.15, 0.0, 1.0))
-        left, right, yy = view_width + 22, self.width - 22, self.height - 42
-        cv2.rectangle(canvas, (left, yy), (right, yy + 12), (65, 73, 88), -1)
-        color = (66, 214, 116) if error_ratio < 0.2 else (58, 171, 245)
-        cv2.rectangle(
-            canvas,
-            (left, yy),
-            (left + int((right - left) * (1.0 - error_ratio)), yy + 12),
-            color,
-            -1,
-        )
         return canvas

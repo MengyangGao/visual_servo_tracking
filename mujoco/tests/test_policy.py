@@ -243,3 +243,21 @@ def test_policy_requires_consecutive_visual_place_acceptance() -> None:
     )
     assert policy.step(observation).phase is PolicyPhase.VERIFY_PLACE
     assert policy.step(replace(observation, time_s=0.2)).phase is PolicyPhase.SUCCEEDED
+
+
+def test_placement_verification_only_counts_fresh_post_retreat_frames():
+    policy = ReactivePickPlacePolicy(
+        ReactivePolicyConfig(place_verification_frames=3), np.array([0.5, 0.1, 0.25])
+    )
+    policy.phase = PolicyPhase.VERIFY_PLACE
+    policy._phase_enter_time_s = 1.0
+    observation = PolicyObservation(
+        1.1, np.zeros(3), np.zeros(3), True, False, place_error_m=0.01
+    )
+    for i, stamp in enumerate([0.95, 1.05, 1.05, 1.05, 1.03, 1.1]):
+        policy.step(
+            replace(observation, time_s=1.1 + i * 0.02, measurement_time_s=stamp)
+        )
+        assert not policy.succeeded
+    policy.step(replace(observation, time_s=1.3, measurement_time_s=1.2))
+    assert policy.succeeded

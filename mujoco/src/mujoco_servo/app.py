@@ -24,6 +24,7 @@ from .math_utils import clamp_norm, tool_z_facing_rotation, vector_alignment_err
 from .perception import (
     CameraIntrinsics,
     CameraObservation,
+    ColorSegmentationPerception,
     Detection,
     PerceptionBackend,
     build_perception,
@@ -855,7 +856,7 @@ class VisualServoSimulation:
     def _render_camera_observation(
         self, resolve_learned_depth: bool = True
     ) -> CameraObservation | None:
-        if self.detector_name == "oracle":
+        if self.detector_name in {"oracle", "sampled-oracle"}:
             return None
         render_start = time.perf_counter()
         if self._renderer is None:
@@ -1217,7 +1218,7 @@ class VisualServoSimulation:
         )
 
     def _perception_device_name(self) -> str:
-        if self.detector_name == "oracle":
+        if self.detector_name in {"oracle", "sampled-oracle"}:
             return "simulator"
         if self.perception is None:
             return "none"
@@ -1311,7 +1312,7 @@ class VisualServoSimulation:
                         self.scene.ee_frame_offset,
                     ),
                     desired_position_world=desired_for_servo,
-                    camera=self._last_camera_observation,
+                    camera=self._last_accepted_camera_observation,
                     target_feature=feature,
                     camera_role=self.camera.role,
                     desired_feature_depth_m=self._desired_feature_depth(),
@@ -1319,7 +1320,7 @@ class VisualServoSimulation:
                 if (
                     self.visual_objective.mode is ServoMode.PBVS
                     or (
-                        self._last_camera_observation is not None
+                        self._last_accepted_camera_observation is not None
                         and feature is not None
                     )
                 )
@@ -1382,7 +1383,8 @@ class VisualServoSimulation:
             truth_target_position=target_pos.copy(),
             error_m=error_m,
             hold=hold_command,
-            oracle_truth=oracle_truth,
+            oracle_truth=oracle_truth
+            or (self.detector_name == "sampled-oracle" and not hold_command),
             perception_updates=perception_updates,
             rejected_detections=rejected_detections,
         )
@@ -1396,7 +1398,7 @@ class VisualServoSimulation:
 
     def _latest_target_feature(self) -> FeatureObservation | None:
         detection = self._last_accepted_detection
-        observation = self._last_camera_observation
+        observation = self._last_accepted_camera_observation
         if detection is None or observation is None or detection.centroid_px is None:
             return None
         pixel = np.asarray(detection.centroid_px, dtype=float).reshape(2)
@@ -1631,6 +1633,7 @@ class VisualServoSimulation:
 
         evidence = self._grasp_evidence
         observation = PolicyObservation(
+            measurement_time_s=self._last_accepted_detection_sim_time,
             time_s=float(self.scene.data.time),
             ee_position=ee,
             target_position=np.asarray(observed_target, dtype=float).reshape(3),
@@ -1862,7 +1865,10 @@ class VisualServoSimulation:
                 and final_snapshot.place_error_m
                 <= self.config.controller.policy_place_tolerance_m
             )
-        return final_error_m <= self.config.settling_threshold_m
+        return (
+            self._tracking_state is TrackingState.TRACKING
+            and final_error_m <= self.config.settling_threshold_m
+        )
 
     def _sleep_to_simulation_time(self, sim_start: float, wall_start: float) -> None:
         while True:
@@ -1899,6 +1905,13 @@ class VisualServoSimulation:
             latency = max(0.0, available_wall_time - capture_wall_time)
             self._perception_latencies_s.append(latency)
         if time_s - capture_sim_time > float(self.config.detection_timeout_s):
+            return 0, 1
+        # Jitter can deliver frame N before N-1. A late frame must never
+        # rewind the state estimator or count as a reacquisition confirmation.
+        latest = self._reacquire_last_time_s
+        if latest is None:
+            latest = self._last_accepted_detection_sim_time
+        if latest is not None and capture_sim_time <= latest + 1e-12:
             return 0, 1
         allow_jump = self._tracking_state is not TrackingState.TRACKING
         if not self._accept_detection(detection, allow_jump=allow_jump):
@@ -1946,7 +1959,9 @@ class VisualServoSimulation:
             1, int(getattr(self.config, "reacquire_confirm_frames", 3))
         )
         if self._reacquire_count >= confirm_frames:
-            confirmed = self._reacquire_candidate.copy()
+            # The running mean gates the candidate cluster. Use the newest
+            # position for control, so it matches the frame and its timestamp.
+            confirmed = position.copy()
             confirmed_detection = replace(detection, target_position=confirmed)
             self._commit_detection(
                 confirmed_detection,
@@ -1956,6 +1971,11 @@ class VisualServoSimulation:
             )
             self._enter_tracking(confirmed, reacquired=True, time_s=time_s)
         return 1, 0
+
+    @staticmethod
+    def _velocity_gain(dt_s: float) -> float:
+        """Time-correct the original 35% update at 24 Hz for irregular frames."""
+        return float(-np.expm1(24.0 * dt_s * np.log(0.65)))
 
     def _commit_detection(
         self,
@@ -1973,8 +1993,9 @@ class VisualServoSimulation:
                 measured_velocity = clamp_norm(
                     (position - self._last_observed_target) / dt, 0.35
                 )
-                self._estimated_target_velocity = (
-                    0.65 * self._estimated_target_velocity + 0.35 * measured_velocity
+                gain = self._velocity_gain(dt)
+                self._estimated_target_velocity += gain * (
+                    measured_velocity - self._estimated_target_velocity
                 )
         self._last_observed_target = position.copy()
         self._last_observed_time_s = capture_sim_time
@@ -2066,6 +2087,7 @@ class VisualServoSimulation:
         }:
             self._last_observed_target = None
             self._last_observed_time_s = None
+            self._estimated_target_velocity.fill(0.0)
         # Old-target jump gating must not make a moved target impossible to
         # reacquire after an occlusion.
         self._last_accepted_detection_position = None
@@ -2095,7 +2117,7 @@ class VisualServoSimulation:
         )
 
     def _uses_async_perception(self, viewer) -> bool:
-        if viewer is None or self.detector_name == "oracle":
+        if viewer is None or self.detector_name in {"oracle", "sampled-oracle"}:
             return False
         # On macOS, keep MuJoCo viewer + perception on the main thread to avoid AppKit thread crashes.
         return sys.platform != "darwin"
@@ -2118,6 +2140,16 @@ class VisualServoSimulation:
         if self.perception is None:
             self.perception = build_perception(self.config.detector)
         return self.perception
+
+    def _prepare_color_search(self) -> None:
+        # An ROI tied to the pre-occlusion pose can reject a moved object
+        # forever. Search globally only after timeout, then require the full
+        # confirmation sequence before resuming tracking. The asynchronous
+        # path calls this only when no detector worker is running.
+        if self._tracking_state is TrackingState.LOST and isinstance(
+            self.perception, ColorSegmentationPerception
+        ):
+            self.perception.reset()
 
     def _update_perception(
         self, viewer, truth_position: np.ndarray
@@ -2152,10 +2184,14 @@ class VisualServoSimulation:
             return due_detection
         if self._drop_perception_frame():
             return due_detection
+        self._prepare_color_search()
         observation = self._render_camera_observation()
         observation = self._resolve_observation_depth(observation)
         detection = perception.detect(
-            observation, truth_position, self.target, self._perception_prompt()
+            observation,
+            truth_position if self.detector_name == "sampled-oracle" else None,
+            self.target,
+            self._perception_prompt(),
         )
         self._debug_detection(detection, observation, truth_position)
         self._latest_overlay_bgr = self._draw_camera_overlay(
@@ -2199,6 +2235,7 @@ class VisualServoSimulation:
             if self._perception_future is not None or self._drop_perception_frame():
                 self._dropped_camera_frames += int(self._perception_future is not None)
             else:
+                self._prepare_color_search()
                 observation = self._render_camera_observation(
                     resolve_learned_depth=False
                 )
@@ -2480,7 +2517,7 @@ class VisualServoSimulation:
     ) -> tuple[CameraObservation, Detection]:
         perception = self._ensure_perception()
         observation = self._resolve_observation_depth(observation)
-        detection = perception.detect(observation, truth_position, target, prompt)
+        detection = perception.detect(observation, None, target, prompt)
         self._debug_detection(detection, observation, truth_position)
         return observation, detection
 
@@ -2640,45 +2677,32 @@ class VisualServoSimulation:
                 cv2.drawMarker(
                     image, center, (255, 255, 255), cv2.MARKER_CROSS, 12, 1, cv2.LINE_AA
                 )
-        label = f"{self.detector_name} pending" if pending else f"{self.detector_name}"
-        if detection is not None:
-            label = f"{detection.backend} score={detection.score:.2f}"
-            if detection.anchor_type != "unknown":
-                label = f"{label} {detection.anchor_type}"
-        if observation is not None:
-            depth_label = f"depth={observation.depth_backend}"
-            if not observation.depth_metric:
-                depth_label = f"{depth_label} relative"
+        status = "pending" if pending else "no detection"
+        if detection is not None and detection.success:
+            status = f"score {detection.score:.2f}"
+        label = f"{self.detector_name}  /  {self.config.target}  /  {status}"
+        depth = observation.depth_backend
+        if not observation.depth_metric:
+            depth += " (relative)"
+        anchor = "" if detection is None else detection.anchor_type.replace("_", " ")
+        for text, y in ((label, 0), (f"{depth}  /  {anchor}", image.shape[0] - 23)):
+            # Preserve the camera centre. Fit the label even on a small viewport.
+            width = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 1.0, 1)[0][0]
+            scale = min(0.44, (image.shape[1] - 16) / max(1, width))
+            strip = image[y : y + 23]
+            cv2.addWeighted(
+                strip, 0.15, np.full_like(strip, (36, 28, 18)), 0.85, 0, dst=strip
+            )
             cv2.putText(
                 image,
-                depth_label,
-                (10, 74),
+                text,
+                (8, y + 16),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.50,
-                (255, 255, 255),
+                scale,
+                (244, 244, 244),
                 1,
                 cv2.LINE_AA,
             )
-        cv2.putText(
-            image,
-            label,
-            (10, 24),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.65,
-            (255, 255, 255),
-            2,
-            cv2.LINE_AA,
-        )
-        cv2.putText(
-            image,
-            self.config.target,
-            (10, 50),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (255, 255, 255),
-            1,
-            cv2.LINE_AA,
-        )
         return image
 
     def _record_dashboard(self, camera_overlay: np.ndarray | None) -> None:

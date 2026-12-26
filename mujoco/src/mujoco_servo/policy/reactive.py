@@ -57,6 +57,7 @@ class PolicyObservation:
     contact_stable_frames: int = 0
     normal_force_n: float = 0.0
     place_error_m: float | None = None
+    measurement_time_s: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +89,7 @@ class ReactivePickPlacePolicy:
         self._recovery_goal: np.ndarray | None = None
         self._failed_grasps: set[str] = set()
         self._place_stable_frames = 0
+        self._last_place_measurement_s: float | None = None
 
     def reset(self, time_s: float = 0.0) -> None:
         self.phase = PolicyPhase.ACQUIRE
@@ -100,6 +102,7 @@ class ReactivePickPlacePolicy:
         self._recovery_goal = None
         self._failed_grasps.clear()
         self._place_stable_frames = 0
+        self._last_place_measurement_s = None
 
     @property
     def failed_grasps(self) -> frozenset[str]:
@@ -278,6 +281,7 @@ class ReactivePickPlacePolicy:
             )
             if _near(ee, retreat_goal, self.config.stage_tolerance_m):
                 self._place_stable_frames = 0
+                self._last_place_measurement_s = None
                 self._transition(PolicyPhase.VERIFY_PLACE, now)
                 return PolicyCommand(
                     self.phase,
@@ -304,9 +308,21 @@ class ReactivePickPlacePolicy:
                 and observation.place_error_m is not None
                 and observation.place_error_m <= self.config.place_tolerance_m
             )
-            self._place_stable_frames = (
-                self._place_stable_frames + 1 if placement_valid else 0
-            )
+            # Control ticks can greatly outnumber camera frames. Require
+            # independent post-retreat observations, including with latency.
+            stamp = observation.measurement_time_s
+            if stamp is None:
+                stamp = now
+            if not observation.tracking_valid:
+                self._place_stable_frames = 0
+            elif self._phase_enter_time_s <= stamp <= now and (
+                self._last_place_measurement_s is None
+                or stamp > self._last_place_measurement_s + 1e-12
+            ):
+                self._last_place_measurement_s = stamp
+                self._place_stable_frames = (
+                    self._place_stable_frames + 1 if placement_valid else 0
+                )
             if self._place_stable_frames >= self.config.place_verification_frames:
                 self.failure_reason = None
                 self._transition(PolicyPhase.SUCCEEDED, now)

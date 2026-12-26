@@ -10,6 +10,7 @@ import mujoco
 import numpy as np
 
 from .config import (
+    MENAGERIE_HOME,
     CameraConfig,
     EnvironmentSpec,
     GraspPoint,
@@ -644,7 +645,9 @@ def build_scene(
             f"robot '{robot_spec.name}' asset directory not found: {robot_spec.asset_dir}"
         )
     source = (
-        "menagerie" if "mujoco_menagerie" in robot_spec.xml_path.parts else "external"
+        "menagerie"
+        if robot_spec.xml_path.resolve().is_relative_to(MENAGERIE_HOME.resolve())
+        else "external"
     )
     model = mujoco.MjModel.from_xml_string(
         build_menagerie_mjcf(
@@ -676,8 +679,8 @@ def build_scene(
                 f"robot '{robot_spec.name}' joint '{robot_spec.joint_names[i]}' not found"
             )
         if model.jnt_type[joint_id] not in {
-            mujoco.mjtJoint.mjJNT_HINGE,
-            mujoco.mjtJoint.mjJNT_SLIDE,
+            mujoco.mjtJoint.mjJNT_HINGE.value,
+            mujoco.mjtJoint.mjJNT_SLIDE.value,
         }:
             raise RuntimeError(
                 f"robot '{robot_spec.name}' joint '{robot_spec.joint_names[i]}' must be a scalar hinge or slide joint"
@@ -775,8 +778,8 @@ def resolve_joint_actuator(
             f"robot '{robot.name}' declared actuator '{actuator_name}' not found"
         )
     supported_transmissions = {
-        mujoco.mjtTrn.mjTRN_JOINT,
-        mujoco.mjtTrn.mjTRN_JOINTINPARENT,
+        mujoco.mjtTrn.mjTRN_JOINT.value,
+        mujoco.mjtTrn.mjTRN_JOINTINPARENT.value,
     }
     if model.actuator_trntype[actuator_id] not in supported_transmissions:
         raise RuntimeError(
@@ -829,19 +832,22 @@ def _validate_actuator_mode(
         position_bias = float(model.actuator_biasprm[actuator_id, 1])
         valid = (
             valid
-            and model.actuator_biastype[actuator_id] == mujoco.mjtBias.mjBIAS_AFFINE
+            and model.actuator_biastype[actuator_id]
+            == mujoco.mjtBias.mjBIAS_AFFINE.value
             and np.isclose(position_bias, -gain, rtol=1e-4, atol=1e-8)
         )
     elif actuator_mode == "velocity":
         velocity_bias = float(model.actuator_biasprm[actuator_id, 2])
         valid = (
             valid
-            and model.actuator_biastype[actuator_id] == mujoco.mjtBias.mjBIAS_AFFINE
+            and model.actuator_biastype[actuator_id]
+            == mujoco.mjtBias.mjBIAS_AFFINE.value
             and np.isclose(velocity_bias, -gain, rtol=1e-4, atol=1e-8)
         )
     elif actuator_mode in {"torque", "impedance"}:
         valid = (
-            valid and model.actuator_biastype[actuator_id] == mujoco.mjtBias.mjBIAS_NONE
+            valid
+            and model.actuator_biastype[actuator_id] == mujoco.mjtBias.mjBIAS_NONE.value
         )
     else:
         raise ValueError(f"unknown actuator mode '{actuator_mode}'")
@@ -900,7 +906,7 @@ def set_target_position(
         return
     joint_adr = int(model.body_jntadr[body_id])
     joint_num = int(model.body_jntnum[body_id])
-    if joint_num != 1 or model.jnt_type[joint_adr] != mujoco.mjtJoint.mjJNT_FREE:
+    if joint_num != 1 or model.jnt_type[joint_adr] != mujoco.mjtJoint.mjJNT_FREE.value:
         raise RuntimeError("target body is neither mocap-controlled nor a free body")
     qpos_adr = int(model.jnt_qposadr[joint_adr])
     dof_adr = int(model.jnt_dofadr[joint_adr])
@@ -1030,8 +1036,8 @@ def joint_positions(
         if joint_id < 0:
             raise KeyError(f"joint '{joint_name}' missing")
         if model.jnt_type[joint_id] not in {
-            mujoco.mjtJoint.mjJNT_HINGE,
-            mujoco.mjtJoint.mjJNT_SLIDE,
+            mujoco.mjtJoint.mjJNT_HINGE.value,
+            mujoco.mjtJoint.mjJNT_SLIDE.value,
         }:
             raise ValueError(
                 f"joint '{joint_name}' is not a scalar hinge or slide joint"

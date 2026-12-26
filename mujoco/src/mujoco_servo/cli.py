@@ -71,7 +71,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--detector",
         default="color",
         choices=available_detectors(),
-        help="perception backend; color works without optional model downloads",
+        help="color uses RGB-D, sampled-oracle delivers truth at camera rate, oracle supplies truth every control tick",
     )
     parser.add_argument(
         "--depth-backend",

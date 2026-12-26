@@ -114,7 +114,17 @@ def run_matrix(args: argparse.Namespace) -> dict:
                         if orientation_required
                         else True
                     )
+                    # A small terminal displacement alone cannot certify a
+                    # grasp, release or even a valid visual lock.
+                    manipulation = args.task in {"touch", "grasp", "pick-place"}
+                    observation_ok = args.detector == "oracle" or (
+                        result["perception_updates"] > 0
+                        and (manipulation or result["tracking_state"] == "TRACKING")
+                    )
+                    task_ok = not manipulation or result["task_succeeded"]
                     result["acceptance"] = {
+                        "observation_passed": observation_ok,
+                        "task_passed": task_ok,
                         "position_metric_m": position_metric,
                         "position_limit_m": position_limit,
                         "orientation_limit_rad": orientation_limit,
@@ -125,6 +135,8 @@ def run_matrix(args: argparse.Namespace) -> dict:
                             position_metric <= position_limit
                             and orientation_passed
                             and path_passed
+                            and task_ok
+                            and observation_ok
                         ),
                         "orientation_checked": orientation_required,
                         "path_ratio_checked": path_checked,

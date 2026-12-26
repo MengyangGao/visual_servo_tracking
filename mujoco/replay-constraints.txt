@@ -1,0 +1,4 @@
+# Reference environment for the bundled study (Python 3.12, Apple Silicon).
+mujoco==4.2.0
+opencv-python==5.1.0.95
+numpy==2.5.5

@@ -513,7 +513,7 @@ def available_depth_backends() -> tuple[str, ...]:
 
 
 def available_detectors() -> tuple[str, ...]:
-    return ("color", "semantic", "oracle")
+    return ("color", "semantic", "oracle", "sampled-oracle")
 
 
 def available_robots() -> tuple[str, ...]:

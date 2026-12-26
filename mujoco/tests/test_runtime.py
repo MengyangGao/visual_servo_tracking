@@ -354,7 +354,8 @@ def test_sync_viewer_perception_is_camera_fps_throttled(monkeypatch) -> None:
         name = "semantic"
 
         def detect(self, observation, truth_position, target, prompt):
-            return Detection(True, self.name, truth_position.copy(), score=1.0)
+            assert truth_position is None
+            return Detection(True, self.name, np.array([0.5, 0.1, 0.4]), score=1.0)
 
     monkeypatch.setattr(app_module.sys, "platform", "darwin")
     monkeypatch.setattr(app_module, "build_perception", lambda name: FakeSemantic())
@@ -391,7 +392,8 @@ def test_headless_perception_uses_simulation_time_camera_rate(monkeypatch) -> No
         name = "semantic"
 
         def detect(self, observation, truth_position, target, prompt):
-            return Detection(True, self.name, truth_position.copy(), score=1.0)
+            assert truth_position is None
+            return Detection(True, self.name, np.array([0.5, 0.1, 0.4]), score=1.0)
 
     monkeypatch.setattr(app_module, "build_perception", lambda name: FakeSemantic())
     cfg = DemoConfig(
@@ -419,7 +421,8 @@ def test_semantic_prompt_is_independent_from_target_model(monkeypatch) -> None:
 
         def detect(self, observation, truth_position, target, prompt):
             prompts.append(prompt)
-            return Detection(True, self.name, truth_position.copy(), score=1.0)
+            assert truth_position is None
+            return Detection(True, self.name, np.array([0.5, 0.1, 0.4]), score=1.0)
 
     monkeypatch.setattr(app_module, "build_perception", lambda name: FakeSemantic())
     app = VisualServoSimulation(
@@ -869,7 +872,8 @@ def test_configured_perception_latency_delays_availability(monkeypatch) -> None:
         name = "semantic"
 
         def detect(self, observation, truth_position, target, prompt):
-            return Detection(True, self.name, truth_position.copy(), score=1.0)
+            assert truth_position is None
+            return Detection(True, self.name, np.array([0.5, 0.1, 0.4]), score=1.0)
 
     monkeypatch.setattr(app_module, "build_perception", lambda name: FakeSemantic())
     app = VisualServoSimulation(
